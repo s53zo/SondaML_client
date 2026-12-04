@@ -1,5 +1,7 @@
 # SondaML client
 
+**Rudy (N2WQ) created SondaML, the HF propagation model that powers this client.** The original model and its source code are in [Rudy’s GoCluster repository](https://github.com/N2WQ/GoCluster).
+
 Look up two amateur radio callsigns and estimate the signal between their grids on nine HF bands, from 80 through 10 metres. Use the terminal, open a desktop window, or run a batch that writes one JSON record per band and hour. You can predict current conditions or reconstruct a path for a particular UTC date and time.
 
 ## Install
