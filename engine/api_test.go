@@ -74,6 +74,9 @@ func TestAPIPredictionsAndWeatherReferences(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil {
 		t.Fatal(w.Code, w.Body.String())
 	}
+	if w.Result().Header.Get("X-SH6-Items") != "23" {
+		t.Fatalf("wrong evaluation header: %v", w.Header())
+	}
 	if len(out.Results) != 6 || len(out.Weather) != 4 || data.liveCalls != 1 || len(data.times) != 3 || !slices.IsSortedFunc(data.times, func(a, b time.Time) int { return a.Compare(b) }) || !slices.Equal(data.calls, []string{"N2WQ", "S53ZO", "U1"}) {
 		t.Fatalf("shape %d/%d calls=%v live=%d times=%v", len(out.Results), len(out.Weather), data.calls, data.liveCalls, data.times)
 	}
@@ -160,7 +163,7 @@ func TestAPIBusy(t *testing.T) {
 	}
 	w := apiPost(s, body)
 	close(data.block)
-	if n := <-finished; n != 200 || w.Code != 429 || w.Header().Get("Retry-After") == "" {
+	if n := <-finished; n != 200 || w.Code != 429 || w.Result().Header.Get("X-SH6-Items") != "0" || w.Header().Get("Retry-After") == "" {
 		t.Fatal(fmt.Sprint(n, w.Code))
 	}
 }
@@ -219,5 +222,18 @@ func TestHalfHourSnapshotMatchesEveryMinute(t *testing.T) {
 		if !reflect.DeepEqual(a, b) {
 			t.Fatalf("shared weather differs at %v", t0)
 		}
+	}
+}
+
+func TestAPIReportsWorkBeforePartialItemFailure(t *testing.T) {
+	server := &apiServer{model: testModel(t), data: &fakeAPIData{}, slots: make(chan struct{}, 2)}
+	// The test archive supplies the first hour, then fails across midnight.
+	w := apiPost(server, `{"pairs":[{"tx":"S53ZO","rx":"N2WQ","at":"30/11/2024 23:15","hours":2}]}`)
+	var out apiOutput
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || len(out.Results) != 1 || out.Results[0].Error == "" || len(out.Results[0].Predictions) != 0 {
+		t.Fatalf("expected a failed item: %v %v", out, err)
+	}
+	if got := w.Result().Header.Get("X-SH6-Items"); got != "9" || server.evaluations.Load() != 9 {
+		t.Fatalf("expected nine completed evaluations, got header %q and counter %d", got, server.evaluations.Load())
 	}
 }

@@ -235,6 +235,8 @@ func (s *apiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		apiFailure(w, 404, "unknown route")
 		return
 	}
+	// nginx records this response header as items in its per-route usage metrics.
+	w.Header().Set("X-SH6-Items", "0")
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
 		apiFailure(w, 405, "use POST")
@@ -290,12 +292,13 @@ func (s *apiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	live, archived := s.weather(ctx, needLive, hist)
 	weatherTime := time.Since(weatherStart)
 	done := s.calculate(ctx, planned, &out, live, archived)
+	w.Header().Set("X-SH6-Items", strconv.Itoa(done))
+	s.evaluations.Add(uint64(done))
 	if ctx.Err() != nil {
 		apiFailure(w, 504, "request deadline or cancellation")
 		return
 	}
 	s.completed.Add(1)
-	s.evaluations.Add(uint64(done))
 	apiJSON(w, 200, &out)
 	log.Printf("api pairs=%d evaluations=%d calls=%d active=%d lookup_ms=%d weather_ms=%d total_ms=%d", len(planned), done, len(calls), len(s.slots), lookupTime.Milliseconds(), weatherTime.Milliseconds(), time.Since(start).Milliseconds())
 }
