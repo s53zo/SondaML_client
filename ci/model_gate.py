@@ -8,6 +8,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "client"))
 import updater
+from check_api import check_api
 
 
 def prepare():
@@ -37,7 +38,8 @@ if sys.argv[1:] == ["prepare"]:
 elif sys.argv[1:] == ["verify"]:
     sha = updater.revision({"upstream_revision": os.environ["CANDIDATE"]})
     with tempfile.TemporaryDirectory() as work:
-        updater.build_engine(sha, Path("/upstream"), Path(work))
+        engine = updater.build_engine(sha, Path("/upstream"), Path(work))
+        check_api(str(engine), sha)
 elif sys.argv[1:] == ["promote"]:
     sha = updater.revision({"upstream_revision": os.environ["CANDIDATE"]})
     (updater.ROOT / "tested-model.json").write_text(json.dumps({"upstream_revision": sha}, indent=2) + "\n")

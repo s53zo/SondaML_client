@@ -1,0 +1,11 @@
+# Serving the prediction API
+
+On a build machine with Git, Python and Go compatible with the pinned upstream revision, run `python3 deploy/build-linux.py /path/to/new-release`. The build fetches the tested upstream source, runs native reference-vector, adapter and protocol tests, then privately packages the Linux/amd64 service binary and the Python archive reader. The public client repository distributes the build source.
+
+Copy the release directory to the Linux host under `/opt/sondaml-api/releases/` and point `/opt/sondaml-api/current` at it. Install `sondaml-api.service` in `/etc/systemd/system/`, reload systemd, then enable and start the service. When changing releases, switch the symlink and restart the service. Keep the prior directory for rollback. The service uses a dynamic account, private temporary storage and an unprivileged loopback socket. Python 3 and outbound HTTPS are needed for weather archives.
+
+Check the revision with `/opt/sondaml-api/current/sondaml-engine --revision`, then test `http://127.0.0.1:8098/health` and send a prediction to `http://127.0.0.1:8098/sondaml/v1/predict`. The callsign lookup upstream defaults to `http://127.0.0.1:8096/sh6/lookup`. A provided grid avoids a callsign lookup for that station.
+
+Add `nginx-http.conf` in nginx's HTTP context, and `nginx-location.conf` to the HTTPS virtual host. The host needs credential-free CORS headers on both successes and errors plus a 204 OPTIONS preflight allowing POST and Content-Type. On the existing SH6 host those are inherited from its TLS server block. Keep a backup of the previous nginx configuration, validate with `nginx -t` inside the serving container, then reload gracefully. If activation or verification fails, restore the backup, validate and reload. On a single-file bind mount preserve the mounted inode when replacing configuration contents.
+
+Verify a public prediction, browser preflight, rate-limit response with its CORS header, and the existing SH6/RBN routes. Use `journalctl -u sondaml-api.service` for service logs and `systemctl show sondaml-api.service -p CPUUsageNSec -p MemoryCurrent -p MemoryPeak -p TasksCurrent` for process-tree measurements. To roll back the service, switch the release symlink to the previous directory and restart it. For the first deployment, remove the public route before disabling the unit.

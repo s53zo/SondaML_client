@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -18,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 UPSTREAM = "https://github.com/N2WQ/GoCluster.git"
 MANIFEST = "https://raw.githubusercontent.com/s53zo/SondaML_client/main/tested-model.json"
 SOURCE_PATHS = ("go.mod", "go.sum", "internal/propprior", "internal/solarpath",
-                "internal/logutil", "data/config/path_reliability.yaml")
+                "internal/logutil", "spot/bands.go", "data/config/path_reliability.yaml")
 REVISION = re.compile(r"[0-9a-f]{40}")
 ARTIFACT = re.compile(r"[0-9a-f]{40}-[0-9a-f]{16}")
 EXE = ".exe" if os.name == "nt" else ""
@@ -170,12 +171,88 @@ def adapter_id(sha):
     return sha + "-" + digest.hexdigest()[:16]
 
 
-def build_engine(sha, upstream, work):
-    """Run the same build and verification on the local machine and in isolated CI."""
-    adapter = work / "adapter"
+def mode_source(path):
+    """Read the three numeric mappings used by the pinned quiet-receiver contract.
+
+    This accepts the upstream block-map layout only. A changed representation
+    fails verification before a candidate can become the active model.
+    """
+    with path.open(encoding="utf-8") as source:
+        text = source.read(1024 * 1024 + 1)
+    if len(text) > 1024 * 1024:
+        raise UpdateError("Upstream path-reliability config exceeds the build limit.")
+    lines = [line.partition("#")[0].rstrip() for line in text.splitlines()]
+    lines = [line for line in lines if line]
+
+    def section(lines, key, level):
+        header = " " * level + key + ":"
+        if lines.count(header) != 1:
+            raise UpdateError(f"Expected one upstream block for {key}")
+        body = []
+        for line in lines[lines.index(header) + 1:]:
+            if len(line) - len(line.lstrip(" ")) <= level:
+                break
+            body.append(line)
+        return body
+
+    def scalars(lines, level, *, nested=False):
+        result = {}
+        for line in lines:
+            if len(line) - len(line.lstrip(" ")) != level:
+                if nested:
+                    continue
+                raise UpdateError("Unexpected indentation in upstream mode mapping")
+            match = re.fullmatch(r"([a-z][a-z0-9_]*):(?: +([^ ]+))?", line.lstrip(" "))
+            if not match or match[1] in result:
+                raise UpdateError("Invalid or duplicate upstream calibration key")
+            result[match[1]] = match[2]
+        return result
+
+    def number(token):
+        if not isinstance(token, str) or not re.fullmatch(r"[-+]?(?:[0-9]+(?:\.[0-9]+)?)(?:[eE][-+]?[0-9]+)?", token):
+            raise UpdateError("Expected a finite numeric mode calibration")
+        value = float(token)
+        if not math.isfinite(value):
+            raise UpdateError("Mode calibration exceeds numeric bounds")
+        return value
+
+    def offset_db(token):
+        value = number(token)
+        if not -20 <= value <= 20:
+            raise UpdateError("Upstream SNR offset is outside [-20, 20] dB")
+        return value
+
+    prior = section(lines, "prop_prior_fallback", 0)
+    # This block includes unrelated controls and band lists; only the named
+    # scalar and map enter a mode score.
+    offset_lines = [line for line in prior if line.startswith("  snr_offset_db:")]
+    global_offset = offset_db(scalars(offset_lines, 2).get("snr_offset_db"))
+    offsets = scalars(section(prior, "mode_snr_offsets_db", 2), 4)
+    thresholds = section(lines, "mode_thresholds", 0)
+    modes = scalars(thresholds, 2, nested=True)
+    if not 1 <= len(modes) <= 64 or set(offsets) - set(modes):
+        raise UpdateError("Upstream mode calibration table requires review")
+    output = ["// Generated from this engine's pinned path_reliability.yaml.",
+              "package main", "", "var modeCalibrations = map[string]modeCalibration{"]
+    for mode in sorted(modes):
+        if modes[mode] is not None:
+            raise UpdateError("Expected a nested threshold table")
+        floor = number(scalars(section(thresholds, mode, 2), 4).get("unlikely"))
+        offset = offset_db(offsets.get(mode, "0")) + global_offset
+        output.append(f'    "{mode.upper()}": {{offsetDB: {offset!r}, thresholdDB: {floor!r}}},')
+    return "\n".join([*output, "}", ""])
+
+
+def prepare_adapter(upstream, adapter):
+    """Stage our source beside the pinned standalone band catalogue and calibration."""
+    catalog = adapter / "bandcatalog"
     adapter.mkdir()
     for path in (ROOT / "engine").glob("*.go"):
         shutil.copyfile(path, adapter / path.name)
+    catalog.mkdir()
+    shutil.copyfile(upstream / "spot" / "bands.go", catalog / "bands.go")
+    (adapter / "mode_values.go").write_text(
+        mode_source(upstream / "data/config/path_reliability.yaml"), encoding="utf-8")
     go_version = re.search(r"^go ([0-9.]+)$", (upstream / "go.mod").read_text(), re.M)
     if not go_version:
         raise UpdateError("Unsupported upstream Go module.")
@@ -184,6 +261,12 @@ def build_engine(sha, upstream, work):
     target = json.dumps(upstream.resolve().as_posix(), ensure_ascii=False)
     (adapter / "go.mod").write_text(f"module dxcluster/sondamlclient\n\ngo {go_version[1]}\n"
                                     f"require dxcluster v0.0.0\nreplace dxcluster => {target}\n")
+
+
+def build_engine(sha, upstream, work):
+    """Run the same build and verification on the local machine and in isolated CI."""
+    adapter = work / "adapter"
+    prepare_adapter(upstream, adapter)
     env = {**os.environ, "GOWORK": "off", "CGO_ENABLED": "0", "GOTOOLCHAIN": "local",
            "GOPROXY": "off", "GOFLAGS": "", "SONDAML_UPSTREAM_DIR": str(upstream.resolve())}
     suites = [

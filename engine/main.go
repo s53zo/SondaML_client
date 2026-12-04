@@ -234,11 +234,19 @@ func run(in io.Reader, out io.Writer, cfg feed.Config, batch bool, startupWait t
 }
 
 func main() {
+	api := flag.Bool("api", false, "serve the SondaML HTTP API on loopback")
 	batch := flag.Bool("batch", false, "freeze the first weather snapshot and UTC time for this batch")
 	revision := flag.Bool("revision", false, "print upstream commit and exit")
 	flag.Parse()
 	if *revision {
 		fmt.Println(upstreamRevision)
+		return
+	}
+	if *api {
+		if err := runAPI(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 		return
 	}
 	cfg := feed.DefaultConfig()

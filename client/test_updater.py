@@ -31,6 +31,30 @@ class UpdateTests(unittest.TestCase):
         with patch.object(updater, "fetch_source"), patch.object(updater, "build_engine", self.fake_build):
             return updater.install("install")
 
+    def test_build_uses_pinned_mode_calibration_and_rejects_malformed_values(self):
+        config = self.directory / "fixture.yaml"
+        text = """mode_thresholds:
+  cw:
+    high: -1
+    unlikely: -13.5
+  ft8:
+    unlikely: -26
+prop_prior_fallback:
+  snr_offset_db: -0.5
+  mode_snr_offsets_db:
+    cw: 7  # global correction applies too
+"""
+        config.write_text(text)
+        source = updater.mode_source(config)
+        self.assertIn('"CW": {offsetDB: 6.5, thresholdDB: -13.5}', source)
+        self.assertIn('"FT8": {offsetDB: -0.5, thresholdDB: -26.0}', source)
+        for malformed in (text.replace("cw: 7", "cw: .nan"), text.replace("unlikely: -26", "closed: -26"),
+                          text.replace("cw: 7", "cw: 6\n    cw: 7"), text.replace("cw: 7", "cw: 1e99999"),
+                          text.replace("cw: 7", "cw: 20.25"), text.replace("cw: 7", "ft4: 0\n    cw: 7")):
+            config.write_text(malformed)
+            with self.assertRaises(updater.UpdateError):
+                updater.mode_source(config)
+
     def test_bad_revision_refused_before_fetch(self):
         for unsafe in ("main", "../../../bad", ";echo unsafe", "A"*40, ""):
             with self.subTest(unsafe=unsafe), self.assertRaises(updater.UpdateError):
