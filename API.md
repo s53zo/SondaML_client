@@ -60,8 +60,4 @@ For the initial tested upstream model, the frequency-mode adjustment and quiet-b
 
 Start with at most **128 pairs**, **1,152 band-hour evaluations**, **two distinct historical UTC sample dates** and **128 KiB of JSON** per request. A pair with one exact frequency and one time consumes one evaluation. A pair with all nine bands for 24 hours consumes 216. Split longer contest logs into chunks; keeping the same dates together also helps reuse weather data.
 
-The initial server limit is two simultaneous prediction requests. nginx applies per-IP and total request limits. On HTTP 429, slow down and retry after a delay. Reduce the size of requests that exceed the input limits. Browser clients can send a JSON POST with standard CORS support and no credentials.
-
-### Usage measurements
-
-The `X-SH6-Items` response header counts completed band-and-hour model evaluations for this request, including completed work on an item that subsequently failed. nginx publishes these counts as `items` in the SondaML route’s one-minute usage metrics. HTTP request counts include preflights and rate-limited requests. A disconnect or gateway timeout before nginx receives the upstream header can leave completed work out of the MQTT total.
+The server limit is two simultaneous prediction requests. On HTTP 429, slow down and retry after a delay. 
