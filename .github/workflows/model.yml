@@ -1,0 +1,67 @@
+name: Test upstream model
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: tested-model
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      revision: ${{ steps.candidate.outputs.revision }}
+      promote: ${{ steps.candidate.outputs.promote }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - id: candidate
+        run: python3 ci/model_gate.py prepare
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        if: steps.candidate.outputs.test == 'true'
+        with:
+          go-version: '1.27.x'
+          cache: false
+      - name: Test pinned source with no credentials or network
+        if: steps.candidate.outputs.test == 'true'
+        env:
+          CANDIDATE: ${{ steps.candidate.outputs.revision }}
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --pids-limit 512 --user 65534:65534 \
+            --tmpfs /tmp:exec,mode=1777,size=3g \
+            -v "$GITHUB_WORKSPACE:/client:ro" -v "$RUNNER_TEMP/upstream:/upstream:ro" \
+            -v "$(go env GOROOT):/usr/local/go:ro" \
+            -e CANDIDATE -e HOME=/tmp -e GOPATH=/tmp/gopath -e GOCACHE=/tmp/gocache \
+            -e PATH=/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin \
+            python:3.12-bookworm python -B /client/ci/model_gate.py verify
+
+  promote:
+    needs: verify
+    if: needs.verify.outputs.promote == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+      - name: Publish only the revision selected before candidate execution
+        env:
+          CANDIDATE: ${{ needs.verify.outputs.revision }}
+        run: |
+          python3 ci/model_gate.py promote
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add tested-model.json
+          git commit -m "Track the verified upstream model $CANDIDATE"
+          git push origin HEAD:main

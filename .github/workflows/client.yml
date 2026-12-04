@@ -1,0 +1,21 @@
+name: Test client
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  client:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Run client and desktop tests
+        if: runner.os == 'Linux'
+        run: xvfb-run -a /usr/bin/python3 -m unittest discover -s client -v
+      - name: Run client tests on Windows
+        if: runner.os == 'Windows'
+        run: python -m unittest discover -s client -v
