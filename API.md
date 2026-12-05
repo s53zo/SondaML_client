@@ -33,6 +33,31 @@ Each pair can have its own inputs.
 | `frequency_khz` | Evaluate at the exact logged frequency in kHz, for example `7055`. Specify either this or `band`. Omit both to request all nine bands: 80, 60, 40, 30, 20, 17, 15, 12 and 10 m. |
 | `mode` | Optional operating mode for an additional calibrated reception score. Raw prediction values are returned in every successful result. |
 
+## Query multiple callsign pairs
+
+Put each contact in the same `pairs` array. This example sends two contacts in one HTTP request and saves the full response to `results.json`.
+
+```sh
+curl --fail-with-body -sS https://azure.s53m.com/sondaml/v1/predict \
+  -H 'Content-Type: application/json' \
+  --data-binary @- -o results.json <<'JSON'
+{
+  "pairs": [
+    {"id":"qso-1","tx":"S53ZO","rx":"N2WQ","at":"29/11/2026 03:13","frequency_khz":7055,"mode":"CW"},
+    {"id":"qso-2","tx":"S53ZO","rx":"N3RD","at":"29/11/2026 03:15","frequency_khz":3531,"mode":"CW"}
+  ]
+}
+JSON
+```
+
+With `jq` installed, print each contact ID alongside its predicted CW reception probability (rounded to a percentage) or its lookup error:
+
+```sh
+jq -r '.results[] | [.id, (.error // ((.predictions[0].mode_assessment.probability * 100 | round | tostring) + "%"))] | @tsv' results.json
+```
+
+For a larger log, save the same JSON structure in `pairs.json` and send it with `--data-binary @pairs.json`. Split large files according to the [batch limits](#batch-limits).
+
 ## Read a response
 
 Results follow input order. For each successful pair the response identifies the two resolved grids, coordinates and location sources. A failed item carries its own error so other pairs can still succeed. Use the model identifier and upstream commit at the top of the response to identify the engine used.
