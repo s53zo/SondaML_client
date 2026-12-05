@@ -6,12 +6,14 @@ RequiresMountsFor=/opt/sondaml-api
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/bin/python3 -IB /opt/sondaml-api/updater/deploy/model_update.py recover-boot
+# Exit successfully on an ordinary boot even if the updater snapshot is absent.
+# RemainAfterExit keeps recovery active across normal API cutovers.
+ExecStart=/bin/sh -ec 'test ! -e /opt/sondaml-api/model-update-transaction.json || exec /usr/bin/python3 -IB /opt/sondaml-api/updater/deploy/model_update.py recover-boot'
 TimeoutStartSec=60s
 UMask=0077
 ProtectSystem=strict
 ReadWritePaths=/opt/sondaml-api
-ReadOnlyPaths=/opt/sondaml-api/updater /opt/sondaml-api/toolchains
+ReadOnlyPaths=-/opt/sondaml-api/updater -/opt/sondaml-api/toolchains
 ProtectHome=yes
 PrivateTmp=yes
 NoNewPrivileges=yes

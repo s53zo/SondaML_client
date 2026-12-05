@@ -19,6 +19,9 @@ jobs:
       - name: Check hosted model updater and recovery
         if: runner.os == 'Linux'
         run: python3 -m unittest discover -s deploy -p 'test_model*.py' -v
+      - name: Check model CI selection and promotion policy
+        if: runner.os == 'Linux'
+        run: python3 -m unittest discover -s ci -p 'test_model_gate.py' -v
       - name: Run client tests on Windows
         if: runner.os == 'Windows'
         run: python -m unittest discover -s client -v

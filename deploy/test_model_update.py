@@ -25,6 +25,9 @@ class FakeOps:
         self.crash_at = None
         self.next_manifest = None
 
+    def verify_installation(self, *, verify_compiler=False):
+        pass
+
     def cleanup_work(self):
         self.events.append("clean")
 
@@ -84,6 +87,26 @@ class CoordinatorTests(unittest.TestCase):
         (self.root / "current").symlink_to(self.initial_path)
         self.ops = FakeOps(self.root, self.old)
         self.ctl = m.Controller(self.root, self.ops)
+
+    def test_unrehearsed_generation_blocks_timer_and_manual_retry(self):
+        with patch.object(self.ops, "verify_installation", side_effect=m.UpdateError("rehearsal required")):
+            for action, revision in (("update", None), ("retry", self.new)):
+                with self.assertRaisesRegex(m.UpdateError, "rehearsal required"):
+                    self.ctl.run(action, revision)
+            self.assertEqual(self.ops.events, [])
+            self.assertEqual(self.ctl.run("recover-boot"), "no pending model transaction")
+
+    def test_recheck_complete_toolchain_before_build(self):
+        def verify(*, verify_compiler=False):
+            if verify_compiler:
+                raise m.UpdateError("compiler changed")
+        with patch.object(self.ops, "verify_installation", side_effect=verify):
+            self.assertIn("up to date", self.ctl.run("update"))
+            self.ops.sha = self.new
+            with self.assertRaisesRegex(m.UpdateError, "compiler changed"):
+                self.ctl.run("update")
+        self.assertNotIn("stop", self.ops.events)
+        self.assertFalse(any(isinstance(event, tuple) and event[0] == "build" for event in self.ops.events))
 
     def test_equal_health_skips_build_and_restart(self):
         self.assertIn("up to date", self.ctl.run("update"))
@@ -175,6 +198,152 @@ class CoordinatorTests(unittest.TestCase):
             with self.assertRaises(BlockingIOError):
                 self.ctl.run("update")
         self.assertEqual(self.ops.events, [])
+
+    def test_idle_boot_and_repair_are_independent_of_policy(self):
+        path = self.root / "updater/adapter.json"
+        path.unlink()
+        for policy in (None, b"{"):
+            if policy is not None:
+                path.write_bytes(policy)
+            for action in ("repair", "recover-boot"):
+                ctl = m.Controller(self.root, self.ops)
+                self.assertIn("no pending", ctl.run(action))
+                self.assertEqual(self.ops.events, [])
+            with self.assertRaises((ValueError, FileNotFoundError)):
+                m.Controller(self.root, self.ops).run("update")
+        m.atomic_json(self.ctl.journal, {"previous": self.initial, "candidate": "a"*64,
+                                        "retained_before": None})
+        with self.assertRaises(ValueError):
+            m.Controller(self.root, self.ops).run("recover-boot")
+        self.assertTrue(self.ctl.journal.exists())
+        self.assertEqual(self.ctl.active(), self.initial)
+
+    def test_single_delayed_retry_then_hold_and_manual_override(self):
+        self.ops.sha = self.new
+        self.ops.bad_public.add(self.new)
+        with patch.object(m.time, "time", return_value=1000) as clock:
+            with self.assertRaisesRegex(m.UpdateError, "public prediction"):
+                self.ctl.run("update")
+            first = self.ctl.retry_state(self.new)
+            self.assertEqual((first["failed_cutovers"], first["failed_at"], first["stage"]),
+                             (1, 1000, "public prediction"))
+            self.assertEqual(first["reason"], "UpdateError")
+            clock.return_value += 6 * 3600 - 1
+            self.ops.events.clear()
+            self.assertIn("cooldown", self.ctl.run("update"))
+            self.assertNotIn("stop", self.ops.events)
+            self.assertFalse(any(isinstance(e, tuple) and e[0] == "build" for e in self.ops.events))
+            clock.return_value += 1
+            # A broken build must not consume the remaining cutover attempt.
+            self.ops.fail_build = True
+            with self.assertRaisesRegex(m.UpdateError, "parity"):
+                self.ctl.run("update")
+            self.assertEqual(self.ctl.retry_state(self.new), first)
+            self.ops.fail_build = False
+            with self.assertRaisesRegex(m.UpdateError, "public prediction"):
+                self.ctl.run("update")
+            self.assertEqual(self.ctl.retry_state(self.new)["failed_cutovers"], 2)
+            clock.return_value += 365 * 86400
+            self.ops.events.clear()
+            self.assertIn("held", self.ctl.run("update"))
+            with self.assertRaisesRegex(m.UpdateError, "currently tested"):
+                self.ctl.run("retry", "f"*40)
+            self.assertNotIn("stop", self.ops.events)
+            self.assertFalse(any(isinstance(e, tuple) and e[0] == "build" for e in self.ops.events))
+            self.ops.bad_public.clear()
+            self.assertIn("activated", self.ctl.run("retry", self.new))
+            self.assertIsNone(self.ctl.retry_state(self.new))
+
+    def test_new_target_and_adapter_have_independent_retry_budgets(self):
+        self.ops.sha = self.new
+        self.ops.bad_public.add(self.new)
+        with self.assertRaises(m.UpdateError):
+            self.ctl.run("update")
+        original = self.ctl.retry_state(self.new)
+        self.ops.sha = "c"*40
+        self.assertIn("activated", self.ctl.run("update"))
+        self.assertEqual(self.ctl.retry_state(self.new), original)
+        # Re-pinning to a valid new adapter for the current release gives it its own key.
+        m.atomic_json(self.root / "updater/adapter.json",
+                      dict(initial_release=self.ctl.active(), adapter_revision="b"*40))
+        self.ops.sha = self.new
+        self.ops.bad_public.clear()
+        self.assertIn("activated", self.ctl.run("update"))
+        self.assertIsNone(self.ctl.retry_state(self.new))
+
+    def test_recovery_charges_only_selected_candidate_exactly_once(self):
+        self.ops.sha = self.new
+        self.ops.crash_at = "stop"
+        with self.assertRaises(SimulatedPowerLoss):
+            self.ctl.run("update")
+        self.ctl.run("recover-boot")
+        self.ops.service("start")
+        self.ctl.run("repair")
+        self.assertIsNone(self.ctl.retry_state(self.new))
+
+        # Simulate both a power failure before durable rollback bookkeeping and
+        # a failure immediately after writing the cooldown, before journal removal.
+        self.ops.crash_at = "start"
+        with self.assertRaises(SimulatedPowerLoss):
+            self.ctl.run("update")
+        real_write = m.atomic_json
+        def crash_on_failure_intent(path, state):
+            if path == self.ctl.journal and "failure" in state:
+                raise SimulatedPowerLoss
+            real_write(path, state)
+        with patch.object(m, "atomic_json", side_effect=crash_on_failure_intent):
+            with self.assertRaises(SimulatedPowerLoss):
+                self.ctl.run("recover-boot")
+        self.assertNotEqual(self.ctl.active(), self.initial)
+        with patch.object(m.time, "time", return_value=2000):
+            self.ctl.run("recover-boot")
+        self.assertEqual(self.ctl.active(), self.initial)
+        pending = m.read_json(self.ctl.journal)["failure"]
+        self.assertEqual((pending["failed_cutovers"], pending["failed_at"]), (1, 2000))
+        self.ctl.run("recover-boot")
+        self.ops.service("start")
+        with patch.object(self.ctl, "clear_journal", side_effect=SimulatedPowerLoss):
+            with self.assertRaises(SimulatedPowerLoss):
+                self.ctl.run("repair")
+        self.assertEqual(self.ctl.retry_state(self.new), pending)
+        self.ctl.run("repair")
+        self.assertEqual(self.ctl.retry_state(self.new), pending)
+        self.assertFalse(self.ctl.journal.exists())
+
+    def test_interrupted_second_cutover_keeps_hold_across_multiple_boots(self):
+        self.ops.sha = self.new
+        self.ops.bad_public.add(self.new)
+        with patch.object(m.time, "time", return_value=2000) as clock:
+            with self.assertRaises(m.UpdateError):
+                self.ctl.run("update")
+            clock.return_value += 6 * 3600
+            self.ops.crash_at = "start"
+            with self.assertRaises(SimulatedPowerLoss):
+                self.ctl.run("update")
+            self.ctl.run("recover-boot")
+            clock.return_value += 86400
+            self.ctl.run("recover-boot")
+            self.ops.service("start")
+            self.assertIn("restored", self.ctl.run("update"))
+            marker = self.ctl.retry_state(self.new)
+            self.assertEqual((marker["failed_cutovers"], marker["failed_at"]), (2, 23600))
+            self.ops.events.clear()
+            self.assertIn("held", self.ctl.run("update"))
+            self.assertEqual(self.ops.events, ["clean", ("local", self.old)])
+
+    def test_v9_transaction_restores_without_inventing_retry_history(self):
+        self.ops.sha = self.new
+        self.ops.crash_at = "start"
+        with self.assertRaises(SimulatedPowerLoss):
+            self.ctl.run("update")
+        tx = m.read_json(self.ctl.journal)
+        legacy = {key: tx[key] for key in ("previous", "candidate", "retained_before")}
+        m.atomic_json(self.ctl.journal, legacy)
+        self.ctl.run("recover-boot")
+        self.ops.service("start")
+        self.ctl.run("repair")
+        self.assertEqual(self.ctl.active(), self.initial)
+        self.assertIsNone(self.ctl.retry_state(self.new))
 
 
 class ImportTests(unittest.TestCase):
