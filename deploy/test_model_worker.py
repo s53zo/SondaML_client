@@ -48,13 +48,13 @@ class WorkerTests(unittest.TestCase):
             with patch.object(worker.updater, "build_engine") as build:
                 source.write_text("module changed\n")
                 with self.assertRaises(worker.updater.UpdateError):
-                    worker.verify_candidate(work, target)
+                    worker.check_sources(repo, target)
                 git("checkout", "--", "go.mod")
                 extra = repo / "internal" / "propprior" / "extra.go"
                 extra.parent.mkdir(parents=True)
                 extra.write_text("package propprior\n")
                 with self.assertRaisesRegex(worker.updater.UpdateError, "extra source"):
-                    worker.verify_candidate(work, target)
+                    worker.check_sources(repo, target)
                 build.assert_not_called()
 
     def test_equal_source_only_for_rehearsal(self):
@@ -71,7 +71,7 @@ class WorkerTests(unittest.TestCase):
         with patch.object(worker.updater, "git", return_value="b"*40), \
                 patch.object(worker.updater, "build_engine") as build:
             with self.assertRaises(worker.updater.UpdateError):
-                worker.verify_candidate(Path("/unused"), "a"*40)
+                worker.check_sources(Path("/unused"), "a"*40)
             build.assert_not_called()
         with patch.object(worker.updater, "fetch_source", side_effect=worker.updater.UpdateError("offline")), \
                 patch.object(worker.updater, "git") as git:
