@@ -2,13 +2,22 @@ name: Test upstream model
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - 'engine/**'
+      - 'client/**'
+      - 'ci/**'
+      - 'deploy/**'
+      - 'tested-model.json'
+      - '.github/workflows/model.yml'
   schedule:
     - cron: "23 5 * * *"
   workflow_dispatch:
 
 permissions: {}
 concurrency:
-  group: tested-model
+  group: tested-model-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -24,8 +33,18 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+          path: candidate-client
+      # Keep the online step on trusted base code. The PR merge tree is only
+      # used as data until the isolated verification step.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          path: trusted-gate
       - id: candidate
-        run: python3 ci/model_gate.py prepare
+        env:
+          CLIENT_ROOT: ${{ github.workspace }}/candidate-client
+        run: python3 trusted-gate/ci/model_gate.py prepare
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         if: steps.candidate.outputs.test == 'true'
         with:
@@ -39,7 +58,7 @@ jobs:
           docker run --rm --network none --read-only --cap-drop ALL \
             --security-opt no-new-privileges --pids-limit 512 --user 65534:65534 \
             --tmpfs /tmp:exec,mode=1777,size=3g \
-            -v "$GITHUB_WORKSPACE:/client:ro" -v "$RUNNER_TEMP/upstream:/upstream:ro" \
+            -v "$GITHUB_WORKSPACE/candidate-client:/client:ro" -v "$RUNNER_TEMP/upstream:/upstream:ro" \
             -v "$(go env GOROOT):/usr/local/go:ro" \
             -e CANDIDATE -e HOME=/tmp -e GOPATH=/tmp/gopath -e GOCACHE=/tmp/gocache \
             -e PATH=/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin \
@@ -47,7 +66,9 @@ jobs:
 
   promote:
     needs: verify
-    if: needs.verify.outputs.promote == 'true' && github.ref == 'refs/heads/main'
+    if: >-
+      needs.verify.outputs.promote == 'true' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     permissions:
       contents: write
