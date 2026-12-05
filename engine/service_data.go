@@ -129,7 +129,7 @@ func (d *serviceData) Live(ctx context.Context) (*weatherRecord, error) {
 }
 
 func (d *serviceData) Lookup(ctx context.Context, calls []string) (map[string]string, error) {
-	if len(calls) > 256 {
+	if len(calls) > 2*maxPairs {
 		return nil, errors.New("too many station lookups")
 	}
 	result := make(map[string]string, len(calls))
@@ -169,7 +169,7 @@ func (d *serviceData) Lookup(ctx context.Context, calls []string) (map[string]st
 	if resp.StatusCode != http.StatusOK {
 		return result, fmt.Errorf("SH6 HTTP %d", resp.StatusCode)
 	}
-	const maxBytes = 128 << 10
+	const maxBytes = 256 << 10 // Allow an all-hit SH6 reply for both endpoints of 1,000 pairs.
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
 		return result, err

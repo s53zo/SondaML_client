@@ -118,7 +118,7 @@ func TestAPIAdmissionLimits(t *testing.T) {
 	}{
 		{"{}", 400}, {`{"pairs":[]}{}`, 400}, {`{"typo":[]}`, 400},
 		{`{"pairs":[` + strings.Repeat(one+",", 5) + one + "]}", 413},
-		{`{"pairs":[` + strings.Repeat("{},", 128) + "{}]}", 413},
+		{`{"pairs":[` + strings.Repeat("{},", 1000) + "{}]}", 413},
 		{`{"pairs":[{"tx":"` + strings.Repeat("x", maxInputBytes) + `"}]}`, 413},
 		{`{"pairs":[{"tx":"A","rx":"B","at":"29/11/2024 23:59","hours":2},{"tx":"A","rx":"B","at":"01/12/2024 00:01"}]}`, 413},
 	} {
@@ -235,5 +235,48 @@ func TestAPIReportsWorkBeforePartialItemFailure(t *testing.T) {
 	}
 	if got := w.Result().Header.Get("X-SH6-Items"); got != "9" || server.evaluations.Load() != 9 {
 		t.Fatalf("expected nine completed evaluations, got header %q and counter %d", got, server.evaluations.Load())
+	}
+}
+
+func TestAPIThousandPairsAndByteBoundary(t *testing.T) {
+	data := &fakeAPIData{}
+	server := &apiServer{model: testModel(t), data: data, slots: make(chan struct{}, 2)}
+	pairs := make([]string, 1000)
+	for i := range pairs {
+		pairs[i] = fmt.Sprintf(`{"id":"q%d","tx":"S53ZO","rx":"N2WQ","frequency_khz":7055,"mode":"CW","at":"29/11/2024 03:13"}`, i)
+	}
+	body := `{"pairs":[` + strings.Join(pairs, ",") + `]}`
+	// Pad valid JSON to the proposed byte boundary without changing the predictions.
+	const byteLimit = 256 << 10
+	body += strings.Repeat(" ", byteLimit-len(body))
+	response := apiPost(server, body)
+	var out apiOutput
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &out) != nil || len(out.Results) != len(pairs) {
+		t.Fatalf("full batch status %d, received %d results", response.Code, len(out.Results))
+	}
+	for i, item := range out.Results {
+		if item.ID != fmt.Sprintf("q%d", i) || item.Error != "" || len(item.Predictions) != 1 || item.Predictions[0].FrequencyKHz != 7055 {
+			t.Fatalf("unexpected result at input index %d: %+v", i, item)
+		}
+	}
+	if got := response.Header().Get("X-SH6-Items"); got != "1000" {
+		t.Fatalf("expected 1000 completed evaluations, got %q", got)
+	}
+	if got := apiPost(server, body+" ").Code; got != 413 {
+		t.Fatalf("body one byte above limit returned %d", got)
+	}
+}
+
+func TestAPIEvaluationBoundary(t *testing.T) {
+	s := &apiServer{model: testModel(t), data: &fakeAPIData{}, slots: make(chan struct{}, 2)}
+	one := `{"tx":"S53ZO","rx":"N2WQ"}`
+	pairs := strings.Repeat(one+",", 127) + one // 128 all-band pairs = 1152 evaluations.
+	allowed := apiPost(s, `{"pairs":[`+pairs+`]}`)
+	if allowed.Code != 200 || allowed.Header().Get("X-SH6-Items") != "1152" {
+		t.Fatalf("1152 evaluations: status %d, header %q", allowed.Code, allowed.Header().Get("X-SH6-Items"))
+	}
+	over := apiPost(s, `{"pairs":[`+pairs+`,{"tx":"S53ZO","rx":"N2WQ","band":"20m"}]}`)
+	if over.Code != 413 || over.Header().Get("X-SH6-Items") != "0" {
+		t.Fatalf("1153 evaluations: status %d, header %q", over.Code, over.Header().Get("X-SH6-Items"))
 	}
 }

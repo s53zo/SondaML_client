@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -220,5 +222,62 @@ func TestSH6LoopbackOnly(t *testing.T) {
 		if validSH6URL(value) {
 			t.Fatal(value)
 		}
+	}
+}
+
+func TestSH6ThousandPairsColdAndCached(t *testing.T) {
+	calls := make([]string, 2000)
+	for i := range calls {
+		calls[i] = fmt.Sprintf("A%031d", i)
+	}
+	var count atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		count.Add(1)
+		var body struct{ Calls []string }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		if len(body.Calls) == 1 && body.Calls[0] == "NEW" {
+			// Complete, otherwise valid reply, with one byte past the cap.
+			payload := `{"rows":[["NEW","FN21RE"]],"missing":[]}`
+			_, _ = w.Write([]byte(payload + strings.Repeat(" ", (256<<10)+1-len(payload))))
+			return
+		}
+		if !slices.Equal(body.Calls, calls) || r.Method != "POST" || r.URL.Path != "/sh6/lookup" {
+			t.Errorf("wrong cold lookup: %s %s, %d calls", r.Method, r.URL.Path, len(body.Calls))
+			return
+		}
+		rows := make([][2]string, len(calls))
+		for i, call := range calls {
+			rows[i] = [2]string{call, "JN86CQ"}
+		}
+		payload, err := json.Marshal(map[string]any{"count": len(calls), "found": len(calls), "rows": rows, "missing": []string{}, "elapsed_ms": 1.1})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		// Whitespace makes the valid all-hit response exactly the limit.
+		_, _ = w.Write(append(payload, []byte(strings.Repeat(" ", (256<<10)-len(payload)))...))
+	}))
+	defer server.Close()
+	data := &serviceData{http: server.Client(), sh6URL: server.URL + "/sh6/lookup", grids: map[string]gridCacheEntry{}}
+	for range 2 {
+		got, err := data.Lookup(t.Context(), calls)
+		if err != nil || len(got) != len(calls) {
+			t.Fatalf("expected %d grids, got %d; err=%v", len(calls), len(got), err)
+		}
+		for _, call := range calls {
+			if got[call] != "JN86CQ" {
+				t.Fatalf("unexpected grid for %s: %q", call, got[call])
+			}
+		}
+	}
+	if count.Load() != 1 {
+		t.Fatalf("expected one cold lookup and one cache hit; backend received %d requests", count.Load())
+	}
+	got, err := data.Lookup(t.Context(), []string{calls[0], "NEW"})
+	if err == nil || len(got) != 1 || got[calls[0]] != "JN86CQ" || count.Load() != 2 {
+		t.Fatalf("oversized SH6 reply failed to preserve cached location: %v, %v", got, err)
 	}
 }

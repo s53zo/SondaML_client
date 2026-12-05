@@ -27,9 +27,9 @@ import (
 )
 
 const (
-	maxPairs          = 128
+	maxPairs          = 1000
 	maxEvaluations    = 1152
-	maxInputBytes     = 128 << 10
+	maxInputBytes     = 256 << 10
 	maxSampleDates    = 2
 	maxActiveRequests = 2
 	requestTimeout    = 90 * time.Second
@@ -265,7 +265,7 @@ func (s *apiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := decodeStrict(http.MaxBytesReader(w, r.Body, maxInputBytes), &req); err != nil {
 		var limit *http.MaxBytesError
 		if errors.As(err, &limit) {
-			apiFailure(w, 413, "request exceeds 128 KiB")
+			apiFailure(w, 413, fmt.Sprintf("request exceeds %d KiB", maxInputBytes/1024))
 		} else {
 			apiFailure(w, 400, "invalid JSON request; expected an object with pairs")
 		}
@@ -276,7 +276,7 @@ func (s *apiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(req.Pairs) > maxPairs {
-		apiFailure(w, 413, "request exceeds 128 pairs")
+		apiFailure(w, 413, fmt.Sprintf("request exceeds %d pairs", maxPairs))
 		return
 	}
 	out := apiOutput{Revision: upstreamRevision, Model: fmt.Sprintf("SondaML (format %d, weights %08x, ocean mask %08x)", s.model.FormatVersion(), propprior.EmbeddedWeightsCRC32, propprior.EmbeddedOceanMaskCRC32), Weather: make(map[string]*weatherRecord), Results: make([]apiResult, len(req.Pairs))}

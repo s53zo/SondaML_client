@@ -58,6 +58,6 @@ For the initial tested upstream model, the frequency-mode adjustment and quiet-b
 
 ## Batch limits
 
-Start with at most **128 pairs**, **1,152 band-hour evaluations**, **two distinct historical UTC sample dates** and **128 KiB of JSON** per request. A pair with one exact frequency and one time consumes one evaluation. A pair with all nine bands for 24 hours consumes 216. Split longer contest logs into chunks; keeping the same dates together also helps reuse weather data.
+Start with at most **1,000 pairs**, **1,152 band-hour evaluations**, **two distinct historical UTC sample dates** and **256 KiB of JSON** per request. A pair with one exact frequency and one time consumes one evaluation. A pair with all nine bands for 24 hours consumes 216. A single request can contain 1,000 single-frequency, single-hour contacts. With all nine bands requested for one hour, the evaluation limit permits 128 pairs. Split longer contest logs into chunks; keeping the same dates together also helps reuse weather data.
 
 The server limit is two simultaneous prediction requests. On HTTP 429, slow down and retry after a delay. 
