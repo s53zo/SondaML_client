@@ -7,6 +7,7 @@ OnFailure=sondaml-api-model-repair.service
 
 [Service]
 Type=oneshot
+ExecStartPre=/usr/bin/python3 -IB /opt/sondaml-api/updater/deploy/model_install.py guard
 ExecStart=/usr/bin/python3 -IB /opt/sondaml-api/updater/deploy/model_update.py update
 TimeoutStartSec=45min
 UMask=0077

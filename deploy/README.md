@@ -29,41 +29,33 @@ During a successful switch the service briefly stops, selects the tested release
 sudo systemctl start sondaml-api-model-repair.service
 ```
 
-### Provision the timer
+### Retry policy and manual recovery
 
-On linux/amd64 Debian with an existing healthy production API, use a root-owned, administrator-reviewed client checkout. Identify the **client commit used to build the running adapter** from its deployment record. This is separate from the N2WQ SHA in `tested-model.json`. Check the expected release digest against `sha256sum /opt/sondaml-api/current/sondaml-engine`. Record the current symlink and back up your service definition and existing drop-ins. The first-install script expects fresh updater paths, an unused build identity, and a release directory named after its binary digest:
+A failure after the active release has switched records the stage, UTC failure time and reason under `/opt/sondaml-api/model-update-failures/`, keyed by both the full model SHA and adapter SHA. After rollback, the coordinator waits six hours before one automatic retry. A second failed cutover puts that combination on hold. Another tested descendant is eligible immediately. Failures before cutover can retry on the next timer tick. To explicitly retry the currently held or cooling revision, run the coordinator with its full tested upstream SHA:
 
 ```sh
+sudo /usr/bin/python3 -IB /opt/sondaml-api/updater/deploy/model_update.py retry FULL_TESTED_UPSTREAM_SHA
+```
+
+On ordinary boot, the stable recovery unit succeeds without opening the updater snapshot when there is no pending journal. When there is one, recovery uses the installed policy and previous release. Always finish repair before changing that snapshot.
+
+### Provision or upgrade the timer
+
+On Linux/amd64, use a root-owned administrator-reviewed checkout. Supply the **client commit from which the active adapter was built**, and the SHA-256 of the current service executable. The client commit is independent of the model commit. Keep a backup of the service and its drop-ins. Disable the timer and wait for any active update, repair or build to finish first. If there's a pending transaction, complete it using the existing installation. These commands do not restart the API:
+
+```sh
+sudo systemctl disable --now sondaml-api-model-update.timer  # if already installed
 sudo deploy/install-model-updater.sh DEPLOYED_CLIENT_COMMIT ACTIVE_BINARY_SHA256
 ```
 
-The installer pins the adapter sources, sets up resource controls, and verifies the isolated Go 1.27.4 linux/amd64 compiler against the SHA-256 from the [official Go release metadata](https://go.dev/dl/?mode=json&include=all). It starts the pre-service recovery unit and leaves the updater timer disabled for an isolated rehearsal. The following rehearsal builds the current model in bounded scratch space under the production worker restrictions. It discards the shadow candidate after its localhost checks.
+The installer stages and validates the entire generation before installing the boot dependency. It verifies the official Go 1.27.4 Linux/amd64 distribution, the immutable adapter and the active executable. It recognises the original v9 installation by exact file contents; later installations have a root-owned receipt. If setup is interrupted, rerun **the same command from the same reviewed checkout**. It checks which files belong to the interrupted installation, resumes the transition and refuses unknown replacements. For a managed upgrade the previous snapshot, units and control records are kept in `/opt/sondaml-api/model-install-previous`. Keep the model retry history outside that backup intact.
+
+### Rehearse, then enable
 
 ```sh
-sudo systemctl start "$(systemd-escape --path --suffix=mount /run/sondaml-update-work)"
-sudo /usr/bin/python3 -IB - <<'PY'
-import os, pwd, subprocess, sys, tempfile
-from pathlib import Path
-sys.path.insert(0, "/opt/sondaml-api/updater/deploy")
-from model_update import Controller, ROOT, System, WORK, worker_command
-app = Controller(ROOT, System())
-revision = app.release(app.active())
-app.ops.verify_local(revision)
-user = pwd.getpwnam("sondaml-build")
-with tempfile.TemporaryDirectory(dir=WORK, prefix="job-rehearsal-") as directory:
-    work = Path(directory)
-    os.chown(work, user.pw_uid, user.pw_gid)
-    for args in (["prepare-rehearsal", revision, directory], ["verify", revision, directory]):
-        subprocess.run(worker_command(args, work), check=True)
-PY
-sudo systemctl enable --now sondaml-api-model-update.timer
+sudo deploy/install-model-updater.sh rehearse && sudo deploy/install-model-updater.sh enable
 ```
 
-To pause automatic updates, disable and stop the timer. Allow an active update or repair to finish before changing any model paths. Pausing the timer keeps the running release in place.
+The rehearsal exercises the source tests, clean compilation and sealed executable validation used for new revisions, using the active model. The isolated test makes no production switch. Only success produces a root-owned receipt binding the deployed updater, systemd definitions, toolchain, live release and sealed candidate digest. Operators can run the commands separately to inspect the rehearsal result. The enable command independently validates the receipt under the coordinator lock; it can also resume an interrupted transition from enabled to running. A failed or interrupted rehearsal leaves the timer paused. Check the first scheduled result in the journal and confirm the API PID and model as described above.
 
-### When manually upgrading the client adapter
-
-1. Disable the timer and wait until the updater and repair units finish. Resolve any pending transaction using the existing adapter policy. Back up `/opt/sondaml-api/updater`, its policy metadata, and the current release link.
-2. Build and stage the intended adapter and model using the manual release procedure above. Stop the API, select the staged release, then start and verify both its local health and a public prediction, retaining the previous release for rollback.
-3. Stage a **new root-owned updater snapshot** on the same filesystem. Export `client`, `engine`, `ci` and `tested-model.json` from the exact deployed client commit with `git archive`. Install reviewed `deploy/model_update.py` and `deploy/model_worker.py` in that snapshot. Set its `adapter.json` fields `adapter_revision` to the full client commit and `initial_release` to the verified digest of the newly running executable. Compare both archive helpers to the copies in the active release. Replace the old snapshot while the timer is stopped.
-4. Run the isolated rehearsal and enable the timer again. If re-pinning fails, restore the previous snapshot and release together and verify the API before resuming the timer. The updater refuses a release whose adapter identity cannot be verified.
+To pause, use `sudo systemctl disable --now sondaml-api-model-update.timer`. Wait for any in-flight updater and repair unit before maintenance. To resume, run the rehearsal and enable commands above. A manually changed API adapter requires an operator-reviewed re-pin to the exact client source for the new service; the installer deliberately refuses that policy change. Back up the existing snapshot, unit files and receipts when preparing an adapter re-pin.

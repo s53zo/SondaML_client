@@ -25,6 +25,9 @@ class FakeOps:
         self.crash_at = None
         self.next_manifest = None
 
+    def verify_installation(self, *, verify_compiler=False):
+        pass
+
     def cleanup_work(self):
         self.events.append("clean")
 
@@ -84,6 +87,26 @@ class CoordinatorTests(unittest.TestCase):
         (self.root / "current").symlink_to(self.initial_path)
         self.ops = FakeOps(self.root, self.old)
         self.ctl = m.Controller(self.root, self.ops)
+
+    def test_unrehearsed_generation_blocks_timer_and_manual_retry(self):
+        with patch.object(self.ops, "verify_installation", side_effect=m.UpdateError("rehearsal required")):
+            for action, revision in (("update", None), ("retry", self.new)):
+                with self.assertRaisesRegex(m.UpdateError, "rehearsal required"):
+                    self.ctl.run(action, revision)
+            self.assertEqual(self.ops.events, [])
+            self.assertEqual(self.ctl.run("recover-boot"), "no pending model transaction")
+
+    def test_recheck_complete_toolchain_before_build(self):
+        def verify(*, verify_compiler=False):
+            if verify_compiler:
+                raise m.UpdateError("compiler changed")
+        with patch.object(self.ops, "verify_installation", side_effect=verify):
+            self.assertIn("up to date", self.ctl.run("update"))
+            self.ops.sha = self.new
+            with self.assertRaisesRegex(m.UpdateError, "compiler changed"):
+                self.ctl.run("update")
+        self.assertNotIn("stop", self.ops.events)
+        self.assertFalse(any(isinstance(event, tuple) and event[0] == "build" for event in self.ops.events))
 
     def test_equal_health_skips_build_and_restart(self):
         self.assertIn("up to date", self.ctl.run("update"))

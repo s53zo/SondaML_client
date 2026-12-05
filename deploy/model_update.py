@@ -2,6 +2,7 @@
 import argparse
 import fcntl
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -142,6 +143,18 @@ def import_binary(work, destination, uid):
 
 
 class System:
+    def verify_installation(self, *, verify_compiler=False):
+        # The manual retry runs outside systemd. Enforce the generation receipt
+        # under the same lock as the cutover, including for direct invocation.
+        path = Path(__file__).with_name("model_install.py")
+        spec = importlib.util.spec_from_file_location("sondaml_installed_policy", path)
+        policy = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(policy)
+        try:
+            policy.ensure_ready(ROOT, policy.UNITS, verify_compiler=verify_compiler)
+        except policy.InstallError as exc:
+            raise UpdateError(str(exc)) from exc
+
     def manifest(self):
         result = subprocess.run(worker_command(["manifest"]), check=True,
                                 stdout=subprocess.PIPE, timeout=35)
@@ -529,6 +542,7 @@ class Controller:
                 return self.restore(boot=action == "recover-boot")
             if action not in ("update", "retry"):
                 raise UpdateError("Unknown coordinator action")
+            self.ops.verify_installation()
             self.ops.cleanup_work()
             active = self.active()
             old = self.release(active)
@@ -552,6 +566,7 @@ class Controller:
             retained = identifier(read_json(self.retain)["release"], 64) if self.retain.exists() else None
             keep = {active, retained}
             self.cleanup(keep)
+            self.ops.verify_installation(verify_compiler=True)
             candidate = self.stage(old, target)
             if (self.active() != active or self.release(active) != old or self.release(candidate) != target
                     or self.ops.manifest() != target):

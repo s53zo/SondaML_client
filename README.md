@@ -78,7 +78,7 @@ To see which upstream commit is installed, run `./sondaml version`. The client s
 
 ### Hosted API updates
 
-The hosted API checks the tested upstream revision hourly. A new revision is built in isolation against the deployed server adapter and must pass reference tests and a candidate prediction before activation. The running service continues to answer requests during the build. Activation briefly restarts the service, then verifies a prediction over public HTTPS. The updater retains the previous release for rollback. Server code and nginx configuration use separate, manual deployments. See the [server operating guide](deploy/README.md).
+The hosted API checks the tested upstream revision hourly. After source tests pass, a clean build uses the deployed server adapter. The updater verifies predictions from the sealed executable before activation. The running service continues to answer requests during the build. Activation briefly restarts the service, then verifies a prediction over public HTTPS. If the public check fails, the updater restores the previous release and waits six hours before one automatic retry. A second failed cutover puts that model and adapter combination on hold for operator review. A newer tested revision remains eligible immediately. Server code and nginx configuration use separate, manual deployments. See the [server operating guide](deploy/README.md).
 
 ### If a live run shows only fallback values
 

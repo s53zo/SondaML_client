@@ -1,6 +1,8 @@
 [Unit]
 Description=Check for a tested SondaML model hourly
 
+ConditionPathExists=/opt/sondaml-api/model-rehearsal-ok.json
+
 [Timer]
 OnActiveSec=1min
 OnCalendar=hourly
