@@ -1,0 +1,17 @@
+[Unit]
+Description=Restore a known SondaML release before API startup after interruption
+Before=sondaml-api.service
+RequiresMountsFor=/opt/sondaml-api
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 -IB /opt/sondaml-api/updater/deploy/model_update.py recover-boot
+TimeoutStartSec=60s
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/opt/sondaml-api
+ReadOnlyPaths=/opt/sondaml-api/updater /opt/sondaml-api/toolchains
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

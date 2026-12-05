@@ -1,0 +1,9 @@
+[Unit]
+Description=Size-limited volatile SondaML build workspace
+
+[Mount]
+What=tmpfs
+Where=/run/sondaml-update-work
+Type=tmpfs
+Options=rw,nosuid,nodev,size=1536M,nr_inodes=131072,mode=0755
+DirectoryMode=0755

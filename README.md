@@ -76,6 +76,10 @@ An update is tested before it becomes active. If an update fails, the previously
 
 To see which upstream commit is installed, run `./sondaml version`. The client stores its active engine under `~/.sondaml` by default. Set `SONDAML_HOME` to choose another directory. To update the Python client itself, pull the latest version of this repository and run `./sondaml install` again.
 
+### Hosted API updates
+
+The hosted API checks the tested upstream revision hourly. A new revision is built in isolation against the deployed server adapter and must pass reference tests and a candidate prediction before activation. The running service continues to answer requests during the build. Activation briefly restarts the service, then verifies a prediction over public HTTPS. The updater retains the previous release for rollback. Server code and nginx configuration use separate, manual deployments. See the [server operating guide](deploy/README.md).
+
 ### If a live run shows only fallback values
 
 Check the named feeds in the weather output. SH6 lookup runs in Python, while live space-weather polling runs in the installed Go executable. A system that applies outbound network permissions per executable may allow callsign lookups but block weather polling. If you manage those permissions, the active executable is under `SONDAML_HOME/engines` (by default `~/.sondaml/engines`). Historical mode fetches its own archives through Python. Both modes report which model inputs used fallback.

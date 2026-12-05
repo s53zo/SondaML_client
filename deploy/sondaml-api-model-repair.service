@@ -1,0 +1,15 @@
+[Unit]
+Description=Repair an interrupted SondaML activation
+After=sondaml-api-model-update.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB /opt/sondaml-api/updater/deploy/model_update.py repair
+TimeoutStartSec=6min
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/opt/sondaml-api
+ReadOnlyPaths=/opt/sondaml-api/updater /opt/sondaml-api/toolchains
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
